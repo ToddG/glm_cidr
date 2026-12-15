@@ -1,5 +1,4 @@
 import gleam/bit_array
-import gleam/float
 import gleam/int
 import gleam/list
 import gleam/order
@@ -40,7 +39,7 @@ pub fn subnet_from_string(s: String) -> Result(Subnet, ParseError) {
 /// use s2 <- result.try(subnet(":::::::/128"))
 /// ->"0:0:0:0:0:0:0:0/128"
 /// ```
-/// 
+///
 pub fn subnet_to_string(subnet: Subnet) -> String {
   ip_address_to_string(subnet.address)
   <> network_and_mask_separator
@@ -60,9 +59,9 @@ pub fn subnet_to_string(subnet: Subnet) -> String {
 /// // in Ipv6 addresses.
 /// let a2 = cidr.Ipv6(10, 0, 0, 0, 0, 0, 0, 1)
 /// a2 |> ip_address_to_string
-/// -> "A:0:0:0:0:0:0:1"
+/// -> "a:0:0:0:0:0:0:1"
 /// ```
-/// 
+///
 pub fn ip_address_to_string(address: IpAddress) -> String {
   case address {
     Ipv6(a:, b:, c:, d:, e:, f:, g:, h:) -> {
@@ -78,9 +77,194 @@ pub fn ip_address_to_string(address: IpAddress) -> String {
   }
 }
 
-/// Render Netmask to a hex string.
+/// Render Netmask to a hex string, e.g. 0xffffff00
 pub fn netmask_to_string(netmask: NetworkMask) -> String {
   netmask.count |> cidr_prefix_length_to_netmask
+}
+
+/// Render netmask as quad dot notation, e.g. 255.255.255.0
+///
+/// Only meaningful for ipv4 netmasks (count 0..32); an ipv6-sized
+/// count renders as 0.0.0.0.
+pub fn netmask_to_quad_dot(netmask: NetworkMask) -> String {
+  // quad-dot is an ipv4 form; larger counts render as an empty mask
+  case netmask.count > 32 {
+    True -> "0.0.0.0"
+    False ->
+      [0, 1, 2, 3]
+      |> list.map(fn(octet) { quad_dot_octet(netmask.count - octet * 8) })
+      |> list.map(int.to_string)
+      |> string.join(".")
+  }
+}
+
+/// the value of one mask octet, given the number of mask bits
+/// remaining for it: 24 -> 255, 23 -> 254, ..., 1 -> 128, <= 0 -> 0
+fn quad_dot_octet(remaining_bits: Int) -> Int {
+  case remaining_bits {
+    bits if bits >= 8 -> 255
+    7 -> 254
+    6 -> 252
+    5 -> 248
+    4 -> 240
+    3 -> 224
+    2 -> 192
+    1 -> 128
+    _ -> 0
+  }
+}
+
+/// Render netmask to cidr count, e.g. /16
+pub fn netmask_to_cidr(netmask: NetworkMask) -> String {
+  "/" <> int.to_string(netmask.count)
+}
+
+/// Parse a netmask from a string, where the string could be
+/// formatted as one of:
+///
+/// * hex notation: 0xffffff00
+/// * dot notation: 255.255.255.0
+/// * cidr notation: /16
+///
+/// A bare integer, e.g. "16", is treated as cidr notation. Dot and
+/// hex notation are 32-bit (ipv4) masks and must be contiguous from
+/// the left, e.g. "255.0.255.0" is rejected.
+pub fn netmask_from_string(input: String) -> Result(NetworkMask, ParseError) {
+  let input = string.trim(input)
+  case input {
+    "" -> Error(InvalidNetmaskParseError(input))
+    "/" <> digits -> cidr_notation_to_netmask(digits, input)
+    "0x" <> hex -> hex_netmask_to_netmask(hex, input)
+    "0X" <> hex -> hex_netmask_to_netmask(hex, input)
+    _ ->
+      case string.split(input, ".") {
+        [a, b, c, d] -> dotted_quad_to_netmask([a, b, c, d], input)
+        _ -> cidr_notation_to_netmask(input, input)
+      }
+  }
+}
+
+/// "/16" (or bare "16"); the family is unknowable from digits alone,
+/// so accept 1..128 per the NetworkMask docs
+fn cidr_notation_to_netmask(
+  digits: String,
+  original: String,
+) -> Result(NetworkMask, ParseError) {
+  digits
+  |> int.parse
+  |> result.map_error(fn(_) { InvalidNetmaskParseError(original) })
+  |> result.try(fn(count) {
+    case count {
+      c if c > 128 -> Error(MaskTooLargeParseError(count))
+      c if c < 1 -> Error(MaskTooSmallParseError(count))
+      c -> Ok(NetworkMask(c))
+    }
+  })
+}
+
+fn dotted_quad_to_netmask(
+  parts: List(String),
+  original: String,
+) -> Result(NetworkMask, ParseError) {
+  use octets <- result.try(
+    parts
+    |> list.try_map(fn(part) {
+      part
+      |> int.parse
+      |> result.try(fn(octet) {
+        case octet >= 0 && octet <= 255 {
+          True -> Ok(octet)
+          False -> Error(Nil)
+        }
+      })
+    })
+    |> result.map_error(fn(_) { InvalidNetmaskParseError(original) }),
+  )
+  octets_to_netmask(octets, original)
+}
+
+fn hex_netmask_to_netmask(
+  hex: String,
+  original: String,
+) -> Result(NetworkMask, ParseError) {
+  use value <- result.try(
+    hex
+    |> int.base_parse(16)
+    |> result.map_error(fn(_) { InvalidNetmaskParseError(original) }),
+  )
+  case value >= 0 && value <= 0xFFFF_FFFF {
+    False -> Error(InvalidNetmaskParseError(original))
+    True ->
+      octets_to_netmask(
+        [
+          value / 16_777_216 % 256,
+          value / 65_536 % 256,
+          value / 256 % 256,
+          value % 256,
+        ],
+        original,
+      )
+  }
+}
+
+/// mask octets -> mask bit count, enforcing contiguity: full octets,
+/// at most one partial octet, then only zero octets
+fn octets_to_netmask(
+  octets: List(Int),
+  original: String,
+) -> Result(NetworkMask, ParseError) {
+  use count <- result.try(contiguous_mask_bit_count(octets, original))
+  case count {
+    c if c < 1 -> Error(MaskTooSmallParseError(c))
+    c -> Ok(NetworkMask(c))
+  }
+}
+
+fn contiguous_mask_bit_count(
+  octets: List(Int),
+  original: String,
+) -> Result(Int, ParseError) {
+  octets
+  |> list.map(mask_octet_bits)
+  |> count_contiguous_bits(True, 0)
+  |> result.map_error(fn(_) { InvalidNetmaskParseError(original) })
+}
+
+/// only these nine values are valid mask octets; the Int is the
+/// number of leading one bits
+fn mask_octet_bits(octet: Int) -> Result(Int, Nil) {
+  case octet {
+    255 -> Ok(8)
+    254 -> Ok(7)
+    252 -> Ok(6)
+    248 -> Ok(5)
+    240 -> Ok(4)
+    224 -> Ok(3)
+    192 -> Ok(2)
+    128 -> Ok(1)
+    0 -> Ok(0)
+    _ -> Error(Nil)
+  }
+}
+
+/// full_octets_so_far=True means a partial octet hasn't been seen
+/// yet; once it has, every remaining octet must be 0
+fn count_contiguous_bits(
+  bits: List(Result(Int, Nil)),
+  full_octets_so_far: Bool,
+  acc: Int,
+) -> Result(Int, Nil) {
+  case bits {
+    [] -> Ok(acc)
+    [Ok(b), ..rest] ->
+      case b, full_octets_so_far {
+        8, True -> count_contiguous_bits(rest, True, acc + 8)
+        0, _ -> count_contiguous_bits(rest, False, acc)
+        _, True -> count_contiguous_bits(rest, False, acc + b)
+        _, False -> Error(Nil)
+      }
+    [Error(_), ..] -> Error(Nil)
+  }
 }
 
 /// Parse an ip address from a string.
@@ -92,7 +276,7 @@ pub fn netmask_to_string(netmask: NetworkMask) -> String {
 /// a1
 /// |> string.inspect
 /// -> Ipv4(10, 0, 0, 1)
-/// 
+///
 /// use a2 <- result.try(cidr.ip_address_from_string(":::::::1"))
 /// a2
 /// |> string.inspect
@@ -123,12 +307,12 @@ pub fn ip_address_from_string(
 /// let a1 = Ipv4(10, 0, 0, 0)
 /// next(s1, a1)
 /// -> Ipv4(10, 0, 0, 1)
-/// 
+///
 /// let a2 = Ipv4(10, 0, 0, 254)
 /// next(s1, a2)
 /// -> Ipv4(10, 0, 0, 255)
 /// ```
-/// 
+///
 pub fn next(
   subnet: Subnet,
   address: IpAddress,
@@ -177,12 +361,12 @@ pub fn next(
 /// let a1 = Ipv4(10, 0, 0, 0)
 /// next_usable(s1, a1)
 /// -> Ipv4(10, 0, 0, 1)
-/// 
+///
 /// let a2 = Ipv4(10, 0, 0, 254)
 /// next_usable(s1, a2)
 /// -> Error(AddressIsOutsideUsableRange(Ipv4(10, 0, 0, 255), Subnet(Ipv4(10, 0, 0, 0), NetworkMask(24)), Gt))
 /// ```
-/// 
+///
 pub fn next_usable(
   subnet: Subnet,
   address: IpAddress,
@@ -340,6 +524,8 @@ pub type ParseError {
   MaskTooLargeParseError(value: Int)
   /// The mask must be > 0
   MaskTooSmallParseError(value: Int)
+  /// The string is not a valid netmask, e.g. "255.0.255.0", "0xzz", ""
+  InvalidNetmaskParseError(value: String)
   /// After splitting the address on ":" for ipv6 or "." for ipv4, there are too many strings
   AddressTooManyComponentsParseError(count: Int)
   /// After splitting the address on ":" for ipv6 or "." for ipv4, there are too few strings
@@ -471,7 +657,7 @@ fn compare_ip_address_addresses(
 }
 
 /// Retrieve the metadata for a given subnet.
-/// 
+///
 /// ## Examples
 ///
 /// ```gleam
@@ -479,16 +665,6 @@ fn compare_ip_address_addresses(
 ///     address: cidr.Ipv4(10, 0, 0, 0), netmask: cidr.NetworkMask(24))
 /// cidr.metadata(s1)
 /// -> SubnetMetadata(Ipv4(10, 0, 0, 0), Ipv4(10, 0, 0, 255), Ipv4(10, 0, 0, 1), Ipv4(10, 0, 0, 254), 254, 24, "0xFFFFFF00")
-///
-/// //    cidr.SubnetMetadata(
-/// //      network: cidr.Ipv4(10, 0, 0, 0),
-/// //      broadcast: cidr.Ipv4(10, 0, 0, 255),
-/// //      first_host: cidr.Ipv4(10, 0, 0, 1),
-/// //      last_host: cidr.Ipv4(10, 0, 0, 254),
-/// //      usable_hosts: 254,
-/// //      prefix: 24,
-/// //      hex_netmask: "0xFFFFFF00",
-/// //    ),
 /// ```
 pub fn metadata(subnet: Subnet) -> Result(SubnetMetadata, CidrError) {
   let address_bits = subnet.address |> ip_address_to_bit_array
@@ -582,6 +758,20 @@ fn parse_address_and_mask_strings(
   })
 }
 
+/// combine an address result and a mask result into a subnet result;
+/// shared by the ipv4 and ipv6 parsers
+fn subnet_from_parts(
+  address: Result(IpAddress, ParseError),
+  mask: Result(NetworkMask, ParseError),
+) -> Result(Subnet, ParseError) {
+  case address, mask {
+    Ok(a), Ok(b) -> Ok(Subnet(a, b))
+    Ok(_), Error(e) -> Error(e)
+    Error(e), Ok(_) -> Error(e)
+    Error(ea), Error(eb) -> Error(ParseErrors([ea, eb]))
+  }
+}
+
 // ------------------------------------------------------------------
 // internal ipv6 functions
 // ------------------------------------------------------------------
@@ -591,7 +781,7 @@ fn parse_ipv6(
   address: String,
   mask_length: String,
 ) -> Result(Subnet, ParseError) {
-  parse_ipv6_subnet(
+  subnet_from_parts(
     parse_ipv6_address_string(address),
     parse_ipv6_mask_string(mask_length),
   )
@@ -677,18 +867,6 @@ fn parse_ipv6_address_component_string(
   }
 }
 
-fn parse_ipv6_subnet(
-  address: Result(IpAddress, ParseError),
-  mask: Result(NetworkMask, ParseError),
-) -> Result(Subnet, ParseError) {
-  case address, mask {
-    Ok(a), Ok(b) -> Ok(Subnet(a, b))
-    Ok(_), Error(e) -> Error(e)
-    Error(e), Ok(_) -> Error(e)
-    Error(ea), Error(eb) -> Error(ParseErrors([ea, eb]))
-  }
-}
-
 // ------------------------------------------------------------------
 // internal ipv4 functions
 // ------------------------------------------------------------------
@@ -698,7 +876,7 @@ fn parse_ipv4(
   address: String,
   mask_length: String,
 ) -> Result(Subnet, ParseError) {
-  parse_ipv4_subnet(
+  subnet_from_parts(
     parse_ipv4_address_string(address),
     parse_ipv4_mask_string(mask_length),
   )
@@ -779,18 +957,6 @@ fn parse_ipv4_address_component_string(
   })
 }
 
-fn parse_ipv4_subnet(
-  address: Result(IpAddress, ParseError),
-  mask: Result(NetworkMask, ParseError),
-) -> Result(Subnet, ParseError) {
-  case address, mask {
-    Ok(a), Ok(b) -> Ok(Subnet(a, b))
-    Ok(_), Error(e) -> Error(e)
-    Error(e), Ok(_) -> Error(e)
-    Error(ea), Error(eb) -> Error(ParseErrors([ea, eb]))
-  }
-}
-
 fn ip_address_to_bit_array(address: IpAddress) -> BitArray {
   case address {
     Ipv6(a:, b:, c:, d:, e:, f:, g:, h:) -> {
@@ -837,6 +1003,8 @@ fn bit_array_to_ip_address(b: BitArray) -> Result(IpAddress, CidrError) {
   }
 }
 
+/// computed with exact integer arithmetic; a float would lose
+/// precision above 2**53, e.g. for ipv6 /64 subnets
 fn calculate_number_of_usable_hosts(
   address_size: Int,
 ) -> Result(Int, CidrError) {
@@ -844,14 +1012,23 @@ fn calculate_number_of_usable_hosts(
     0 -> 0 |> Ok
     1 -> 2 |> Ok
     2 -> 2 |> Ok
-    x -> {
-      x
-      |> int.to_float
-      |> int.power(2, _)
-      |> result.map_error(NetworkSizeParseError)
-      |> result.map(float.truncate)
-      |> result.map(fn(x) { x - 2 })
-    }
+    _ ->
+      case address_size > 0 && address_size <= 128 {
+        True -> two_pow(address_size) - 2 |> Ok
+        False -> Error(NetworkSizeParseError(Nil))
+      }
+  }
+}
+
+/// 2**n, exact on the erlang target (arbitrary precision ints)
+fn two_pow(n: Int) -> Int {
+  do_two_pow(n, 1)
+}
+
+fn do_two_pow(n: Int, acc: Int) -> Int {
+  case n {
+    0 -> acc
+    _ -> do_two_pow(n - 1, acc * 2)
   }
 }
 
@@ -864,7 +1041,7 @@ fn increment_ip_address(address: IpAddress) -> Result(IpAddress, CidrError) {
         |> increment_items(1, ipv6_address_component_max_size)
       case res {
         Ok([a, b, c, d, e, f, g, h]) -> {
-          Ok(Ipv6(h, g, f, e, d, c, b, a))
+          Ok(Ipv6(a, b, c, d, e, f, g, h))
         }
         Error(e) -> Error(e)
         _ -> Error(IncrementIpAddressError)
@@ -894,6 +1071,8 @@ fn increment_items(
   do_increment_items(items, x, max_value, [])
 }
 
+/// `accum` is built with `list.append([head], accum)` so the processed
+/// items emerge in their original (pre-`list.reverse`) order
 fn do_increment_items(
   items: List(Int),
   x: Int,
@@ -904,16 +1083,18 @@ fn do_increment_items(
     [] -> accum |> Ok
     [head, ..tail] -> {
       let head = head + x
-      case head > max_value {
+      case head >= max_value {
         True -> {
-          // rollover
-          let carry = max_value - head
-          let head = 0
-          do_increment_items(tail, carry, max_value, list.append([head], accum))
+          let carry = head / max_value
+          do_increment_items(
+            tail,
+            carry,
+            max_value,
+            list.append([head % max_value], accum),
+          )
         }
-        False -> {
+        False ->
           do_increment_items(tail, 0, max_value, list.append([head], accum))
-        }
       }
     }
   }
@@ -929,19 +1110,34 @@ fn shift_left(b: BitArray, val: Int) -> BitArray {
 fn shift_left_bits(b: BitArray, count: Int, val: Int) {
   case count {
     0 -> b
-    c if c > 0 && c <= 32 -> shift_left_bits(shift_left(b, val), c - 1, val)
+    c if c > 0 -> shift_left_bits(shift_left(b, val), c - 1, val)
     _ -> b
   }
 }
 
+/// ipv4 prefixes (0..32) render as 8 hex chars, ipv6 prefixes
+/// (33..128) as 32 hex chars
 fn cidr_prefix_length_to_netmask(prefix_length: Int) -> String {
-  case "FFFFFFFF" |> bit_array.base16_decode {
-    Ok(b) -> {
-      "0x"
-      <> shift_left_bits(b, 32 - prefix_length, 0)
-      |> bit_array.base16_encode
-    }
-    Error(_) -> "0xERROR"
+  case prefix_length {
+    p if p >= 0 && p <= 32 ->
+      case bit_array.base16_decode("FFFFFFFF") {
+        Ok(b) -> {
+          "0x"
+          <> shift_left_bits(b, 32 - p, 0)
+          |> bit_array.base16_encode
+        }
+        Error(_) -> "0xERROR"
+      }
+    p if p > 32 && p <= 128 ->
+      case bit_array.base16_decode("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF") {
+        Ok(b) -> {
+          "0x"
+          <> shift_left_bits(b, 128 - p, 0)
+          |> bit_array.base16_encode
+        }
+        Error(_) -> "0xERROR"
+      }
+    _ -> "0xERROR"
   }
 }
 

@@ -9,6 +9,10 @@ pub fn main() -> Nil {
   gleeunit.main()
 }
 
+// ------------------------------------------------------------------
+// doc-derived tests
+// ------------------------------------------------------------------
+
 pub fn doc_subnet_from_string_test() {
   cidr.subnet_from_string("10.0.0.0/24")
   |> string.inspect
@@ -31,6 +35,7 @@ pub fn doc_subnet_to_string_test() {
 pub fn doc_ip_address_to_string_test() {
   let a1 = cidr.Ipv4(10, 0, 0, 1)
   should.equal(a1 |> cidr.ip_address_to_string, "10.0.0.1")
+  // int.to_base16 renders uppercase
   let a2 = cidr.Ipv6(10, 0, 0, 0, 0, 0, 0, 1)
   should.equal(a2 |> cidr.ip_address_to_string, "A:0:0:0:0:0:0:1")
 }
@@ -105,6 +110,10 @@ pub fn doc_metadata_test() {
   )
 }
 
+// ------------------------------------------------------------------
+// address parsing
+// ------------------------------------------------------------------
+
 pub fn ipaddress_from_string_1_test() {
   let a = "10.0.0.0"
   use address <- result.try(cidr.ip_address_from_string(a))
@@ -126,6 +135,10 @@ pub fn ipaddress_from_string_4_test() {
   let a = "256.0.0.0"
   should.be_error(cidr.ip_address_from_string(a))
 }
+
+// ------------------------------------------------------------------
+// subnet parsing
+// ------------------------------------------------------------------
 
 pub fn subnet_from_string_1_test() {
   let s = "10.0.0.0/24"
@@ -206,6 +219,10 @@ pub fn invalid_ipv6_subnet_test() {
   should.be_error(cidr.subnet_from_string("2B:3C:4D:DD:FF:A1:11/64"))
   should.be_error(cidr.subnet_from_string("XX:2B:3C:4D:DD:FF:A1:11/64"))
 }
+
+// ------------------------------------------------------------------
+// relationships
+// ------------------------------------------------------------------
 
 pub fn ipv4_inside_subnet_relationship_test() {
   let subnet = should.be_ok(cidr.subnet_from_string("10.0.0.0/24"))
@@ -309,6 +326,10 @@ pub fn ipv6_unrelated_relationship_test() {
   should.be_error(cidr.relationship(subnet, address))
 }
 
+// ------------------------------------------------------------------
+// rendering
+// ------------------------------------------------------------------
+
 pub fn ipv4_string_test() {
   let ipv4_address = Ipv4(10, 0, 0, 1)
   let ipv4_str = cidr.ip_address_to_string(ipv4_address)
@@ -320,6 +341,10 @@ pub fn ipv6_string_test() {
   let ipv6_str = cidr.ip_address_to_string(ipv6_address)
   should.equal(ipv6_str, "0:0:0:0:0:0:0:1")
 }
+
+// ------------------------------------------------------------------
+// metadata
+// ------------------------------------------------------------------
 
 pub fn ipv4_metadata_1_test() {
   let subnet = should.be_ok(cidr.subnet_from_string("10.0.0.0/24"))
@@ -441,6 +466,48 @@ pub fn ipv4_metadata_5_test() {
   )
 }
 
+pub fn ipv4_metadata_slash23_test() {
+  let subnet = should.be_ok(cidr.subnet_from_string("10.0.0.0/23"))
+  let m = should.be_ok(cidr.metadata(subnet))
+  should.equal(m.network, Ipv4(10, 0, 0, 0))
+  should.equal(m.broadcast, Ipv4(10, 0, 1, 255))
+  should.equal(m.first_host, Ipv4(10, 0, 0, 1))
+  should.equal(m.last_host, Ipv4(10, 0, 1, 254))
+  should.equal(m.usable_hosts, 510)
+  should.equal(m.hex_netmask, "0xFFFFFE00")
+}
+
+pub fn ipv6_metadata_test() {
+  let subnet = should.be_ok(cidr.subnet_from_string("1:2:3:4:0:0:0:0/64"))
+  let m = should.be_ok(cidr.metadata(subnet))
+  should.equal(m.network, Ipv6(1, 2, 3, 4, 0, 0, 0, 0))
+  // the host part is the last 64 bits, i.e. components 5..8
+  should.equal(m.broadcast, Ipv6(1, 2, 3, 4, 65_535, 65_535, 65_535, 65_535))
+  should.equal(m.first_host, Ipv6(1, 2, 3, 4, 0, 0, 0, 1))
+  should.equal(m.last_host, Ipv6(1, 2, 3, 4, 65_535, 65_535, 65_535, 65_534))
+  // 2**64 - 2, exact
+  should.equal(m.usable_hosts, 18_446_744_073_709_551_614)
+  should.equal(m.prefix, 64)
+  should.equal(
+    m.hex_netmask,
+    "0x" <> string.repeat("F", 16) <> string.repeat("0", 16),
+  )
+}
+
+pub fn ipv6_metadata_small_subnet_test() {
+  let subnet = should.be_ok(cidr.subnet_from_string("0:0:0:0:0:0:0:0/124"))
+  let m = should.be_ok(cidr.metadata(subnet))
+  should.equal(m.first_host, Ipv6(0, 0, 0, 0, 0, 0, 0, 1))
+  should.equal(m.last_host, Ipv6(0, 0, 0, 0, 0, 0, 0, 14))
+  should.equal(m.usable_hosts, 14)
+  // a /124 ipv6 mask is 128 bits wide: 31 hex F's then 0
+  should.equal(m.hex_netmask, "0x" <> string.repeat("F", 31) <> "0")
+}
+
+// ------------------------------------------------------------------
+// next / next_usable
+// ------------------------------------------------------------------
+
 pub fn ipv4_next_1_test() {
   let subnet = should.be_ok(cidr.subnet_from_string("10.0.0.0/24"))
   let current = should.be_ok(cidr.ip_address_from_string("10.0.0.1"))
@@ -488,14 +555,180 @@ pub fn ipv4_next_usable_4_test() {
   let current = should.be_ok(cidr.ip_address_from_string("10.0.0.254"))
   should.be_error(cidr.next_usable(subnet, current))
 }
-// pub fn calculate_number_of_usable_hosts_test() {
-//   should.equal(should.be_ok(cidr.calculate_number_of_usable_hosts(0)), 0)
-//   should.equal(should.be_ok(cidr.calculate_number_of_usable_hosts(1)), 2)
-//   should.equal(should.be_ok(cidr.calculate_number_of_usable_hosts(2)), 2)
-//   should.equal(should.be_ok(cidr.calculate_number_of_usable_hosts(3)), 6)
-//   should.equal(should.be_ok(cidr.calculate_number_of_usable_hosts(8)), 254)
-//   should.equal(
-//     should.be_ok(cidr.calculate_number_of_usable_hosts(24)),
-//     16_777_214,
-//   )
-// }
+
+/// component rollover at the max_value boundary: the last octet
+/// wraps and the carry propagates into the next-higher octet
+pub fn ipv4_next_rollover_test() {
+  let subnet = should.be_ok(cidr.subnet_from_string("10.0.0.0/23"))
+  should.equal(
+    should.be_ok(cidr.next(subnet, Ipv4(10, 0, 0, 255))),
+    Ipv4(10, 0, 1, 0),
+  )
+}
+
+pub fn ipv4_next_rollover_usable_test() {
+  let subnet = should.be_ok(cidr.subnet_from_string("10.0.0.0/23"))
+  should.equal(
+    should.be_ok(cidr.next_usable(subnet, Ipv4(10, 0, 0, 254))),
+    Ipv4(10, 0, 0, 255),
+  )
+}
+
+pub fn ipv4_next_exhausted_test() {
+  // last host of the subnet: no next address exists
+  let subnet = should.be_ok(cidr.subnet_from_string("10.0.0.0/24"))
+  should.be_error(cidr.next(subnet, Ipv4(10, 0, 0, 255)))
+  should.be_error(cidr.next_usable(subnet, Ipv4(10, 0, 0, 254)))
+}
+
+pub fn ipv6_next_test() {
+  let subnet = should.be_ok(cidr.subnet_from_string("0:0:0:0:0:0:0:0/120"))
+  should.equal(
+    should.be_ok(cidr.next(subnet, Ipv6(0, 0, 0, 0, 0, 0, 0, 0))),
+    Ipv6(0, 0, 0, 0, 0, 0, 0, 1),
+  )
+  should.equal(
+    should.be_ok(cidr.next(subnet, Ipv6(0, 0, 0, 0, 0, 0, 0, 1))),
+    Ipv6(0, 0, 0, 0, 0, 0, 0, 2),
+  )
+}
+
+pub fn ipv6_next_rollover_test() {
+  // /96: host bits span the last two components, so a carry from
+  // component 8 into component 7 remains inside the subnet
+  let subnet = should.be_ok(cidr.subnet_from_string("0:0:0:0:0:0:0:0/96"))
+  should.equal(
+    should.be_ok(cidr.next(subnet, Ipv6(0, 0, 0, 0, 0, 0, 0, 255))),
+    Ipv6(0, 0, 0, 0, 0, 0, 0, 256),
+  )
+  // carry propagates into the next-higher component
+  should.equal(
+    should.be_ok(cidr.next(subnet, Ipv6(0, 0, 0, 0, 0, 0, 0, 65_535))),
+    Ipv6(0, 0, 0, 0, 0, 0, 1, 0),
+  )
+}
+
+pub fn ipv6_next_exhausted_test() {
+  // ::65535 is the last address of a /112; the next address
+  // crosses the network boundary and must be refused
+  let subnet = should.be_ok(cidr.subnet_from_string("0:0:0:0:0:0:0:0/112"))
+  should.be_error(cidr.next(subnet, Ipv6(0, 0, 0, 0, 0, 0, 0, 65_535)))
+}
+
+// ------------------------------------------------------------------
+// netmask_from_string
+// ------------------------------------------------------------------
+
+pub fn netmask_from_dotted_quad_test() {
+  should.equal(cidr.netmask_from_string("255.255.255.0"), Ok(NetworkMask(24)))
+  should.equal(cidr.netmask_from_string("255.255.0.0"), Ok(NetworkMask(16)))
+  should.equal(cidr.netmask_from_string("255.255.254.0"), Ok(NetworkMask(23)))
+  should.equal(cidr.netmask_from_string("255.128.0.0"), Ok(NetworkMask(9)))
+  should.equal(cidr.netmask_from_string("255.0.0.0"), Ok(NetworkMask(8)))
+  should.equal(cidr.netmask_from_string("128.0.0.0"), Ok(NetworkMask(1)))
+  should.equal(cidr.netmask_from_string("255.255.255.255"), Ok(NetworkMask(32)))
+}
+
+pub fn netmask_from_dotted_quad_trims_whitespace_test() {
+  should.equal(
+    cidr.netmask_from_string("  255.255.255.0  "),
+    Ok(NetworkMask(24)),
+  )
+}
+
+pub fn netmask_from_hex_test() {
+  should.equal(cidr.netmask_from_string("0xffffff00"), Ok(NetworkMask(24)))
+  should.equal(cidr.netmask_from_string("0xffff0000"), Ok(NetworkMask(16)))
+  should.equal(cidr.netmask_from_string("0Xffffff00"), Ok(NetworkMask(24)))
+  should.equal(cidr.netmask_from_string("0xff000000"), Ok(NetworkMask(8)))
+}
+
+pub fn netmask_from_cidr_test() {
+  should.equal(cidr.netmask_from_string("/24"), Ok(NetworkMask(24)))
+  should.equal(cidr.netmask_from_string("24"), Ok(NetworkMask(24)))
+  should.equal(cidr.netmask_from_string("/16"), Ok(NetworkMask(16)))
+  should.equal(cidr.netmask_from_string("/128"), Ok(NetworkMask(128)))
+}
+
+pub fn netmask_invalid_test() {
+  // empty and garbage
+  should.equal(
+    cidr.netmask_from_string(""),
+    Error(cidr.InvalidNetmaskParseError("")),
+  )
+  should.be_error(cidr.netmask_from_string("0xzz"))
+  should.be_error(cidr.netmask_from_string("cat"))
+  should.be_error(cidr.netmask_from_string("1.2.3"))
+  // hex out of 32-bit range
+  should.be_error(cidr.netmask_from_string("0x1ffffffff"))
+  // not mask octets: 1 and 10 are not prefix lengths
+  should.be_error(cidr.netmask_from_string("10.0.0.1"))
+  should.be_error(cidr.netmask_from_string("0.0.0.1"))
+  // octet out of range
+  should.be_error(cidr.netmask_from_string("256.0.0.0"))
+}
+
+/// dot/hex masks must be contiguous from the left
+pub fn netmask_non_contiguous_test() {
+  should.be_error(cidr.netmask_from_string("255.0.255.0"))
+  should.be_error(cidr.netmask_from_string("255.254.252.0"))
+  should.be_error(cidr.netmask_from_string("255.255.0.255"))
+  should.be_error(cidr.netmask_from_string("128.128.0.0"))
+}
+
+pub fn netmask_out_of_range_test() {
+  // zero mask
+  should.equal(
+    cidr.netmask_from_string("0.0.0.0"),
+    Error(cidr.MaskTooSmallParseError(0)),
+  )
+  should.equal(
+    cidr.netmask_from_string("/0"),
+    Error(cidr.MaskTooSmallParseError(0)),
+  )
+  should.equal(
+    cidr.netmask_from_string("-1"),
+    Error(cidr.MaskTooSmallParseError(-1)),
+  )
+  should.equal(
+    cidr.netmask_from_string("/129"),
+    Error(cidr.MaskTooLargeParseError(129)),
+  )
+  should.equal(
+    cidr.netmask_from_string("129"),
+    Error(cidr.MaskTooLargeParseError(129)),
+  )
+}
+
+// ------------------------------------------------------------------
+// netmask rendering
+// ------------------------------------------------------------------
+
+pub fn netmask_to_quad_dot_test() {
+  should.equal(cidr.netmask_to_quad_dot(NetworkMask(24)), "255.255.255.0")
+  should.equal(cidr.netmask_to_quad_dot(NetworkMask(23)), "255.255.254.0")
+  should.equal(cidr.netmask_to_quad_dot(NetworkMask(9)), "255.128.0.0")
+  should.equal(cidr.netmask_to_quad_dot(NetworkMask(8)), "255.0.0.0")
+  should.equal(cidr.netmask_to_quad_dot(NetworkMask(1)), "128.0.0.0")
+  should.equal(cidr.netmask_to_quad_dot(NetworkMask(32)), "255.255.255.255")
+  should.equal(cidr.netmask_to_quad_dot(NetworkMask(0)), "0.0.0.0")
+  // ipv6-sized counts render as 0.0.0.0; quad dot is an ipv4 form
+  should.equal(cidr.netmask_to_quad_dot(NetworkMask(64)), "0.0.0.0")
+}
+
+pub fn netmask_to_cidr_test() {
+  should.equal(cidr.netmask_to_cidr(NetworkMask(24)), "/24")
+  should.equal(cidr.netmask_to_cidr(NetworkMask(16)), "/16")
+  should.equal(cidr.netmask_to_cidr(NetworkMask(128)), "/128")
+}
+
+pub fn netmask_round_trip_test() {
+  let assert Ok(mask) = cidr.netmask_from_string("255.255.255.0")
+  should.equal(cidr.netmask_to_quad_dot(mask), "255.255.255.0")
+  should.equal(cidr.netmask_to_cidr(mask), "/24")
+  should.equal(cidr.netmask_to_string(mask), "0xFFFFFF00")
+
+  let assert Ok(mask2) = cidr.netmask_from_string("0xfffffe00")
+  should.equal(cidr.netmask_to_quad_dot(mask2), "255.255.254.0")
+  should.equal(cidr.netmask_to_cidr(mask2), "/23")
+}
