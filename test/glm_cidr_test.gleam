@@ -173,7 +173,7 @@ pub fn valid_ipv4_subnet_test() {
 }
 
 pub fn invalid_ipv4_subnet_test() {
-  should.be_error(cidr.subnet_from_string("10.0.0.0/0"))
+  should.be_error(cidr.subnet_from_string("10.0.0.0/-1"))
   should.be_error(cidr.subnet_from_string("10.0.0.0/33"))
   should.be_error(cidr.subnet_from_string("alpha.0.0.0/33"))
   should.be_error(cidr.subnet_from_string(".0.0.0/32"))
@@ -677,15 +677,6 @@ pub fn netmask_non_contiguous_test() {
 }
 
 pub fn netmask_out_of_range_test() {
-  // zero mask
-  should.equal(
-    cidr.netmask_from_string("0.0.0.0"),
-    Error(cidr.MaskTooSmallParseError(0)),
-  )
-  should.equal(
-    cidr.netmask_from_string("/0"),
-    Error(cidr.MaskTooSmallParseError(0)),
-  )
   should.equal(
     cidr.netmask_from_string("-1"),
     Error(cidr.MaskTooSmallParseError(-1)),
@@ -731,4 +722,104 @@ pub fn netmask_round_trip_test() {
   let assert Ok(mask2) = cidr.netmask_from_string("0xfffffe00")
   should.equal(cidr.netmask_to_quad_dot(mask2), "255.255.254.0")
   should.equal(cidr.netmask_to_cidr(mask2), "/23")
+}
+
+// ------------------------------------------------------------------
+// zero-length masks (/0)
+// ------------------------------------------------------------------
+
+/// the regression: the "anywhere" route from gateway configs
+pub fn subnet_from_string_zero_mask_test() {
+  should.equal(
+    cidr.subnet_from_string("0.0.0.0/0"),
+    Ok(Subnet(Ipv4(0, 0, 0, 0), NetworkMask(0))),
+  )
+  validate_subnet("0.0.0.0/0", Ipv4(0, 0, 0, 0), NetworkMask(0))
+  validate_subnet("10.0.0.0/0", Ipv4(10, 0, 0, 0), NetworkMask(0))
+  validate_subnet(
+    "0:0:0:0:0:0:0:0/0",
+    Ipv6(0, 0, 0, 0, 0, 0, 0, 0),
+    NetworkMask(0),
+  )
+}
+
+pub fn netmask_from_cidr_zero_test() {
+  should.equal(cidr.netmask_from_string("/0"), Ok(NetworkMask(0)))
+  should.equal(cidr.netmask_from_string("0"), Ok(NetworkMask(0)))
+}
+
+/// zero mask in the other notations must agree with /0
+/// (requires the octets_to_netmask `c < 1` -> `c < 0` change)
+pub fn netmask_from_zero_notations_test() {
+  should.equal(cidr.netmask_from_string("0.0.0.0"), Ok(NetworkMask(0)))
+  should.equal(cidr.netmask_from_string("0x00000000"), Ok(NetworkMask(0)))
+}
+
+pub fn ipv4_metadata_slash0_test() {
+  let subnet = should.be_ok(cidr.subnet_from_string("0.0.0.0/0"))
+  let m = should.be_ok(cidr.metadata(subnet))
+  should.equal(m.network, Ipv4(0, 0, 0, 0))
+  should.equal(m.broadcast, Ipv4(255, 255, 255, 255))
+  should.equal(m.first_host, Ipv4(0, 0, 0, 1))
+  should.equal(m.last_host, Ipv4(255, 255, 255, 254))
+  // 2**32 - 2, exact
+  should.equal(m.usable_hosts, 4_294_967_294)
+  should.equal(m.prefix, 0)
+  should.equal(m.hex_netmask, "0x00000000")
+}
+
+pub fn ipv4_slash0_relationships_test() {
+  let subnet = should.be_ok(cidr.subnet_from_string("0.0.0.0/0"))
+  // a /0 contains every ipv4 address
+  should.equal(
+    should.be_ok(cidr.relationship(subnet, Ipv4(0, 0, 0, 0))),
+    cidr.AddressIsInsideSubnet,
+  )
+  should.equal(
+    should.be_ok(cidr.relationship(subnet, Ipv4(10, 1, 2, 3))),
+    cidr.AddressIsInsideSubnet,
+  )
+  should.equal(
+    should.be_ok(cidr.relationship(subnet, Ipv4(255, 255, 255, 255))),
+    cidr.AddressIsInsideSubnet,
+  )
+}
+
+pub fn ipv4_next_slash0_test() {
+  let subnet = should.be_ok(cidr.subnet_from_string("0.0.0.0/0"))
+  should.equal(
+    should.be_ok(cidr.next(subnet, Ipv4(0, 0, 0, 0))),
+    Ipv4(0, 0, 0, 1),
+  )
+  should.equal(
+    should.be_ok(cidr.next_usable(subnet, Ipv4(0, 0, 0, 0))),
+    Ipv4(0, 0, 0, 1),
+  )
+  should.equal(
+    should.be_ok(cidr.next(subnet, Ipv4(10, 0, 0, 255))),
+    Ipv4(10, 0, 1, 0),
+  )
+}
+
+pub fn ipv6_slash0_test() {
+  let subnet = should.be_ok(cidr.subnet_from_string("0:0:0:0:0:0:0:0/0"))
+  let m = should.be_ok(cidr.metadata(subnet))
+  should.equal(m.network, Ipv6(0, 0, 0, 0, 0, 0, 0, 0))
+  should.equal(
+    m.broadcast,
+    Ipv6(65_535, 65_535, 65_535, 65_535, 65_535, 65_535, 65_535, 65_535),
+  )
+  should.equal(m.first_host, Ipv6(0, 0, 0, 0, 0, 0, 0, 1))
+  should.equal(
+    m.last_host,
+    Ipv6(65_535, 65_535, 65_535, 65_535, 65_535, 65_535, 65_535, 65_534),
+  )
+  // 2**128 - 2, exact
+  should.equal(
+    m.usable_hosts,
+    340_282_366_920_938_463_463_374_607_431_768_211_454,
+  )
+  should.equal(m.prefix, 0)
+  // prefix 0 renders through the 32-bit branch, like any prefix <= 32
+  should.equal(m.hex_netmask, "0x00000000")
 }

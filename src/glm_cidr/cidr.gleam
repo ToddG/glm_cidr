@@ -145,7 +145,7 @@ pub fn netmask_from_string(input: String) -> Result(NetworkMask, ParseError) {
 }
 
 /// "/16" (or bare "16"); the family is unknowable from digits alone,
-/// so accept 1..128 per the NetworkMask docs
+/// so accept 0..128 per the NetworkMask docs
 fn cidr_notation_to_netmask(
   digits: String,
   original: String,
@@ -156,7 +156,7 @@ fn cidr_notation_to_netmask(
   |> result.try(fn(count) {
     case count {
       c if c > 128 -> Error(MaskTooLargeParseError(count))
-      c if c < 1 -> Error(MaskTooSmallParseError(count))
+      c if c < 0 -> Error(MaskTooSmallParseError(count))
       c -> Ok(NetworkMask(c))
     }
   })
@@ -215,7 +215,7 @@ fn octets_to_netmask(
 ) -> Result(NetworkMask, ParseError) {
   use count <- result.try(contiguous_mask_bit_count(octets, original))
   case count {
-    c if c < 1 -> Error(MaskTooSmallParseError(c))
+    c if c < 0 -> Error(MaskTooSmallParseError(c))
     c -> Ok(NetworkMask(c))
   }
 }
@@ -522,7 +522,7 @@ pub type ParseError {
   MaskParseError(Nil)
   /// The net mask can be <= 128 for ipv6, and <= 32 for  ipv4
   MaskTooLargeParseError(value: Int)
-  /// The mask must be > 0
+  /// The mask must be >= 0
   MaskTooSmallParseError(value: Int)
   /// The string is not a valid netmask, e.g. "255.0.255.0", "0xzz", ""
   InvalidNetmaskParseError(value: String)
@@ -787,7 +787,7 @@ fn parse_ipv6(
   )
 }
 
-/// parse an ipv6 mask. valid values are 1 to 128.
+/// parse an ipv6 mask. valid values are 0 to 128.
 ///
 fn parse_ipv6_mask_string(count: String) -> Result(NetworkMask, ParseError) {
   count
@@ -796,7 +796,7 @@ fn parse_ipv6_mask_string(count: String) -> Result(NetworkMask, ParseError) {
   |> result.try(fn(bits) {
     case bits {
       b if b > ipv6_num_bits -> Error(MaskTooLargeParseError(bits))
-      b if b < 1 -> Error(MaskTooSmallParseError(bits))
+      b if b < 0 -> Error(MaskTooSmallParseError(bits))
       _ -> Ok(NetworkMask(bits))
     }
   })
@@ -882,7 +882,7 @@ fn parse_ipv4(
   )
 }
 
-/// parse an ipv4 mask. valid values are 1 to 32.
+/// parse an ipv4 mask. valid values are 0 to 32.
 ///
 fn parse_ipv4_mask_string(count: String) -> Result(NetworkMask, ParseError) {
   count
@@ -891,7 +891,7 @@ fn parse_ipv4_mask_string(count: String) -> Result(NetworkMask, ParseError) {
   |> result.try(fn(bits) {
     case bits {
       b if b > ipv4_num_bits -> Error(MaskTooLargeParseError(bits))
-      b if b < 1 -> Error(MaskTooSmallParseError(bits))
+      b if b < 0 -> Error(MaskTooSmallParseError(bits))
       _ -> Ok(NetworkMask(bits))
     }
   })
